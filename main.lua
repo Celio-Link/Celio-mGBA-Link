@@ -12,17 +12,32 @@ console:log("Waiting for emulation to start")
 
 local function start()
 
-  if (system.commit ~= "3da13060a586f2da8eb4ecbb167f642e2e4889c2") then
+  if (system.commit ~= "15febf4244c67ebdc74ee709cadd94f9c4a12c28") then
     console:error("This script is not comatible with the version of mGBA that it was loaded with.")
     console:log("Please visit https://github.com/Exormeter/mGBA_celio_edition/releases to obtain a compatible release and script")
     return
   end
+  -- C.WATCHPOINT_TYPE is only exported by builds with debugger support, fall back to the values of mWatchpointType
+  local watchpoint_type = (C ~= nil and C.WATCHPOINT_TYPE) or { WRITE = 1, READ = 2 }
+  if (C == nil or C.WATCHPOINT_TYPE == nil) then
+    console:warn("C.WATCHPOINT_TYPE is missing, this mGBA build might not support watchpoints")
+  end
+
   console:log("Registering SIO watchpoint")
 
-  watchpointId = emu:setWatchpoint(
+  -- The game reads SIOMULTI0-3 with two 32 bit loads, but the order differs between its functions
+  -- (e.g. Gen3 DoRecv loads SIOMULTI2/3 first). So the whole range is watched and only the first
+  -- load of a transfer runs transive, the second load follows a few cycles later and is skipped.
+  local last_transfer_cycle = nil
+  watchpointId = emu:setRangeWatchpoint(
     function ()
       local rx_value_current = emu.memory.io:read16(0x12A)
       if (celio_device == nil) then return end
+
+      local cycle = emu:currentCycle()
+      if (last_transfer_cycle ~= nil and cycle - last_transfer_cycle < 200) then return end
+      last_transfer_cycle = cycle
+
       local tx_values_current = celio_device:transive(rx_value_current)
 
       -- SIOMULTI0-3 hold the value of each seat, the partners values are in ascending seat order, unused seats are 0xFFFF
@@ -39,8 +54,9 @@ local function start()
       end
 
     end,
-    0x4000122,
-    C.WATCHPOINT_TYPE.READ
+    0x4000120,
+    0x4000128,
+    watchpoint_type.READ
   )
 
   console:log("Registering vblanck IRQ callback")

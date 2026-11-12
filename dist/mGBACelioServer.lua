@@ -1960,6 +1960,14 @@ local TM3CNT_H = 0x10E
 local SIO_IRQ_IE_MASK = 0x80
 local SIO_IRQ_IF_MASK = 0x80
 
+-- Value the GBA reads from SIOCNT: multiplayer mode | IRQ enable | SD all ready | baud 115200,
+-- SI set for slaves and the multiplayer id in bits 4-5
+local sio_mask = function(seat)
+  local mask = 0x600B
+  if (seat ~= 0) then mask = mask | 0x0004 end
+  return mask | ((seat & 0x3) << 4)
+end
+
 local PACKET_SIZE = 17 -- seat byte + 8 little endian words
 local MAX_BUFFERED_PACKETS = 3
 
@@ -2031,18 +2039,18 @@ local create_celio_device = function(emit_status_callback, emit_data_callback)
   function celio_device:transive(rx_value)
     if (celio_device.state._transive_state == Transive.HANDSHAKE) then
       local tx_values = celio_device:transive_handshake(rx_value)
-      -- console:log("Handshake - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format("0x%x", tx_value))
+      -- console:log("Handshake - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format(string.rep("0x%x ", #tx_values), table.unpack(tx_values)))
       --console:log("HandshakeState " .. tonumber(celio_device.state._handshakeState))
       return tx_values
     end
     if (celio_device.state._transive_state == Transive.CRC) then
       local tx_values = celio_device:transive_crc(rx_value)
-      --console:log("CRC - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format("0x%x", tx_value))
+      --console:log("CRC - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format(string.rep("0x%x ", #tx_values), table.unpack(tx_values)))
       return tx_values
     end
     if (celio_device.state._transive_state == Transive.COMMAND) then
       local tx_values = celio_device:transive_command(rx_value)
-      --console:log("Command - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format("0x%x", tx_value))
+      --console:log("Command - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format(string.rep("0x%x ", #tx_values), table.unpack(tx_values)))
       return tx_values
     end
   end
@@ -2332,11 +2340,10 @@ local create_celio_device = function(emit_status_callback, emit_data_callback)
       -- the emulated GBA in seat 0 is the master, so the device has to act as slave and vice versa
       if (celio_device.seat == 0) then
         celio_device.mode = Mode.SLAVE
-        emu:setSioMaster()
       else
         celio_device.mode = Mode.MASTER
-        emu:setSioSlave()
       end
+      emu:setSioMask(sio_mask(celio_device.seat))
 
     elseif (commandType == CommandType.StartHandshake) then
       console:log("Emulated Device - Received Command: StartHandshake")
@@ -2350,7 +2357,11 @@ local create_celio_device = function(emit_status_callback, emit_data_callback)
       
 
     else
-      console:warn("Received unknown command " .. tostring(command))
+      local command_string = ""
+      for i = 1, #command do
+        command_string = command_string .. string.format("0x%x", command[i]) .. " "
+      end
+      console:warn("Received unknown command " .. command_string)
     end
   end
 
@@ -2494,17 +2505,32 @@ console:log("Waiting for emulation to start")
 
 local function start()
 
-  if (system.commit ~= "3da13060a586f2da8eb4ecbb167f642e2e4889c2") then
+  if (system.commit ~= "15febf4244c67ebdc74ee709cadd94f9c4a12c28") then
     console:error("This script is not comatible with the version of mGBA that it was loaded with.")
     console:log("Please visit https://github.com/Exormeter/mGBA_celio_edition/releases to obtain a compatible release and script")
     return
   end
+  -- C.WATCHPOINT_TYPE is only exported by builds with debugger support, fall back to the values of mWatchpointType
+  local watchpoint_type = (C ~= nil and C.WATCHPOINT_TYPE) or { WRITE = 1, READ = 2 }
+  if (C == nil or C.WATCHPOINT_TYPE == nil) then
+    console:warn("C.WATCHPOINT_TYPE is missing, this mGBA build might not support watchpoints")
+  end
+
   console:log("Registering SIO watchpoint")
 
-  watchpointId = emu:setWatchpoint(
+  -- The game reads SIOMULTI0-3 with two 32 bit loads, but the order differs between its functions
+  -- (e.g. Gen3 DoRecv loads SIOMULTI2/3 first). So the whole range is watched and only the first
+  -- load of a transfer runs transive, the second load follows a few cycles later and is skipped.
+  local last_transfer_cycle = nil
+  watchpointId = emu:setRangeWatchpoint(
     function ()
       local rx_value_current = emu.memory.io:read16(0x12A)
       if (celio_device == nil) then return end
+
+      local cycle = emu:currentCycle()
+      if (last_transfer_cycle ~= nil and cycle - last_transfer_cycle < 200) then return end
+      last_transfer_cycle = cycle
+
       local tx_values_current = celio_device:transive(rx_value_current)
 
       -- SIOMULTI0-3 hold the value of each seat, the partners values are in ascending seat order, unused seats are 0xFFFF
@@ -2521,8 +2547,9 @@ local function start()
       end
 
     end,
-    0x4000122,
-    C.WATCHPOINT_TYPE.READ
+    0x4000120,
+    0x4000128,
+    watchpoint_type.READ
   )
 
   console:log("Registering vblanck IRQ callback")

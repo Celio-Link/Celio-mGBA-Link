@@ -52,6 +52,14 @@ local TM3CNT_H = 0x10E
 local SIO_IRQ_IE_MASK = 0x80
 local SIO_IRQ_IF_MASK = 0x80
 
+-- Value the GBA reads from SIOCNT: multiplayer mode | IRQ enable | SD all ready | baud 115200,
+-- SI set for slaves and the multiplayer id in bits 4-5
+local sio_mask = function(seat)
+  local mask = 0x600B
+  if (seat ~= 0) then mask = mask | 0x0004 end
+  return mask | ((seat & 0x3) << 4)
+end
+
 local PACKET_SIZE = 17 -- seat byte + 8 little endian words
 local MAX_BUFFERED_PACKETS = 3
 
@@ -123,18 +131,18 @@ local create_celio_device = function(emit_status_callback, emit_data_callback)
   function celio_device:transive(rx_value)
     if (celio_device.state._transive_state == Transive.HANDSHAKE) then
       local tx_values = celio_device:transive_handshake(rx_value)
-      -- console:log("Handshake - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format("0x%x", tx_value))
+      -- console:log("Handshake - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format(string.rep("0x%x ", #tx_values), table.unpack(tx_values)))
       --console:log("HandshakeState " .. tonumber(celio_device.state._handshakeState))
       return tx_values
     end
     if (celio_device.state._transive_state == Transive.CRC) then
       local tx_values = celio_device:transive_crc(rx_value)
-      --console:log("CRC - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format("0x%x", tx_value))
+      --console:log("CRC - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format(string.rep("0x%x ", #tx_values), table.unpack(tx_values)))
       return tx_values
     end
     if (celio_device.state._transive_state == Transive.COMMAND) then
       local tx_values = celio_device:transive_command(rx_value)
-      --console:log("Command - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format("0x%x", tx_value))
+      --console:log("Command - RX: " .. string.format("0x%x", rx_value) .. " TX: " .. string.format(string.rep("0x%x ", #tx_values), table.unpack(tx_values)))
       return tx_values
     end
   end
@@ -424,11 +432,10 @@ local create_celio_device = function(emit_status_callback, emit_data_callback)
       -- the emulated GBA in seat 0 is the master, so the device has to act as slave and vice versa
       if (celio_device.seat == 0) then
         celio_device.mode = Mode.SLAVE
-        emu:setSioMaster()
       else
         celio_device.mode = Mode.MASTER
-        emu:setSioSlave()
       end
+      emu:setSioMask(sio_mask(celio_device.seat))
 
     elseif (commandType == CommandType.StartHandshake) then
       console:log("Emulated Device - Received Command: StartHandshake")
@@ -442,7 +449,11 @@ local create_celio_device = function(emit_status_callback, emit_data_callback)
       
 
     else
-      console:warn("Received unknown command " .. tostring(command))
+      local command_string = ""
+      for i = 1, #command do
+        command_string = command_string .. string.format("0x%x", command[i]) .. " "
+      end
+      console:warn("Received unknown command " .. command_string)
     end
   end
 
