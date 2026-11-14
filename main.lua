@@ -12,7 +12,7 @@ console:log("Waiting for emulation to start")
 
 local function start()
 
-  if (system.commit ~= "15febf4244c67ebdc74ee709cadd94f9c4a12c28") then
+  if (system.commit ~= "3.0.1") then
     console:error("This script is not comatible with the version of mGBA that it was loaded with.")
     console:log("Please visit https://github.com/Exormeter/mGBA_celio_edition/releases to obtain a compatible release and script")
     return

@@ -493,8 +493,9 @@ local create_client = function(sock, opts)
     if handler._state == 'CLOSED' then return end
 
     if handler._receive_state == 'handshake' then
-      handler:exchange_handshake()
-      handler._receive_state = 'frame'
+      if handler:exchange_handshake() then
+        handler._receive_state = 'frame'
+      end
     elseif handler._receive_state == 'frame' then
       handler._message_io:receive()
     end
@@ -589,11 +590,35 @@ local create_client = function(sock, opts)
     end
   end
 
+  -- returns true once the handshake is done, false while waiting for (more of) the request or if the client is gone
   function handler:exchange_handshake()
+    local data, receive_err = self._sock:receive(1024)
+
+    if not data then
+      -- received is also dispatched when the client closed the connection, any other error means there is
+      -- just nothing to read right now, so wait for the next received
+      if receive_err == 'disconnected' then
+        console:log('WS: Client disconnected before handshake')
+        on_close(false, 1006, '')
+      else
+        console:log('WS: Nothing received from client yet: ' .. tostring(receive_err))
+      end
+      return false
+    end
+
+    console:log('WS: Client sent ' .. #data .. ' bytes of the handshake')
+
+    -- the request can arrive in several parts, wait for the empty line that ends the header
+    self._handshake_buffer = (self._handshake_buffer or '') .. data
+    if not self._handshake_buffer:find('\r\n\r\n', 1, true) then
+      return false
+    end
+
     console:log("WS: Handshake received \n")
     local request = {}
 
-    local buffer = self._sock:receive(1024)
+    local buffer = self._handshake_buffer
+    self._handshake_buffer = nil
 
     repeat
       local line_end = buffer:find("\r\n", 1, true)
@@ -611,19 +636,20 @@ local create_client = function(sock, opts)
     if not response then
       console:error('WS: Handshake failed, Request:')
       console:log(upgrade_request)
-      self.close(nil, nil)
-      return
+      on_close(false, 1006, '')
+      return false
     end
 
     local sent, err = self._sock:send(response)
 
     if err then
-      console:log('WS: Websocket client closed while handshake ' .. err)
-      self.close(nil, nil)
-      return
+      console:log('WS: Websocket client closed while handshake ' .. tostring(err))
+      on_close(false, 1006, '')
+      return false
     end
 
     self:accept_client(protocol)
+    return true
   end
 
   function handler:accept_client(protocol)
@@ -2505,7 +2531,7 @@ console:log("Waiting for emulation to start")
 
 local function start()
 
-  if (system.commit ~= "15febf4244c67ebdc74ee709cadd94f9c4a12c28") then
+  if (system.commit ~= "3.0.1") then
     console:error("This script is not comatible with the version of mGBA that it was loaded with.")
     console:log("Please visit https://github.com/Exormeter/mGBA_celio_edition/releases to obtain a compatible release and script")
     return
