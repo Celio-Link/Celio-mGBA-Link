@@ -12,7 +12,6 @@ Module "websocket.tools" "websocket/tools.lua"
 Module "websocket" "websocket.lua"
 Module "json" "json.lua"
 Module "celio_device" "celio_device.lua"
-Module "celio_server" "celio_server.lua"
 
 -- Add main script (executed after modules are loaded)
 Main "main.lua"

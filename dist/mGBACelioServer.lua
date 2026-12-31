@@ -2352,6 +2352,7 @@ local create_celio_device = function(emit_status_callback, emit_data_callback)
       console:log("Emulated Device - Received Command: SetMode")
       celio_device.emit_status(LinkStatus.DeviceReady)
       celio_device.emit_status(LinkStatus.AwaitPlayerSettings)
+      celio_device.state = create_state(true)
 
     elseif (commandType == CommandType.EmuSessionStart) then
       console:log("Emulated Device - Received Command: EmuSessionStart")
@@ -2419,114 +2420,14 @@ return {
   create_celio_device = create_celio_device
 }
  end)
-package.preload['celio_server'] = (function (...)
-LinkStatus = require('celio_device').LinkStatus
-CommandType = require('celio_device').CommandType
-
-local Direction = {
-  SERVER = "Server",
-  CLIENT = "Client"
-}
-
-local create_celio_server = function (send)
-
-  local celio_server = {
-    _send = send,
-    _server = LinkStatus.AwaitPlayerSettings,
-    _client = LinkStatus.AwaitPlayerSettings,
-  }
-
-  --////////////////////////////////////////////////////////////////////////////////////////////////////////--
-
-  function celio_server:checkSendStartHandshake()
-    if (celio_server._server == LinkStatus.HandshakeReceived and celio_server._client == LinkStatus.HandshakeReceived) then
-      celio_server._send(Direction.CLIENT, "command", { commandType = CommandType.StartHandshake })
-      celio_server._send(Direction.SERVER, "command", { CommandType.StartHandshake })
-    end
-  end
-
-  --////////////////////////////////////////////////////////////////////////////////////////////////////////--
-
-  function celio_server:receive_status(source, status)
-    console:log("Received raw status from " .. source .. ": " .. string.format("0x%x", status))
-
-    -- local link is always two players, the emulated GBA is the master in seat 0
-    if (status == LinkStatus.AwaitPlayerSettings) then
-      console:log("Received status: AwaitPlayerSettings")
-      if (source == Direction.CLIENT) then
-        celio_server._send(Direction.CLIENT, "command", {
-          commandType = CommandType.PlayerSettings,
-          args = { playerCount = 2, playerIndex = 1 }
-        })
-      elseif (source == Direction.SERVER)  then
-        celio_server._send(Direction.SERVER, "command", { CommandType.PlayerSettings, 2, 0 })
-      end
-
-    elseif (status == LinkStatus.HandshakeReceived) then
-      console:log("Received status: HandshakeReceived")
-      if (source == Direction.CLIENT) then
-        celio_server._client = LinkStatus.HandshakeReceived
-      elseif (source == Direction.SERVER)  then
-        celio_server._server = LinkStatus.HandshakeReceived
-      end
-      celio_server:checkSendStartHandshake()
-
-    elseif (status == LinkStatus.LinkConnected) then
-      console:log("Received status: LinkConnected")
-      if (source == Direction.CLIENT) then
-        celio_server._client = LinkStatus.LinkConnected
-        celio_server._send(Direction.SERVER, "command", { CommandType.ConnectLink })
-      elseif (source == Direction.SERVER)  then
-        celio_server._server = LinkStatus.LinkConnected
-        celio_server._send(Direction.CLIENT, "command", { commandType = CommandType.ConnectLink })
-      end
-
-    elseif (status == LinkStatus.LinkReconnecting) then
-      console:log("Received status: LinkReconnecting")
-      if (source == Direction.CLIENT) then
-        celio_server._client = LinkStatus.LinkReconnecting
-      elseif (source == Direction.SERVER)  then
-        celio_server._server = LinkStatus.LinkReconnecting
-      end
-
-    elseif (status == LinkStatus.LinkClosed) then
-      console:log("Received status: LinkClosed")
-      if (source == Direction.CLIENT) then
-        celio_server._client = LinkStatus.LinkClosed
-      elseif (source == Direction.SERVER)  then
-        celio_server._server = LinkStatus.LinkClosed
-      end
-    end
-  end
-
-  --////////////////////////////////////////////////////////////////////////////////////////////////////////--
-
-  -- data is a byte array of packets [seat, 8 little endian words]
-  function celio_server:receive_data(source, data)
-    if (source == Direction.SERVER) then
-      celio_server._send(Direction.CLIENT, "data", data)
-    elseif (source == Direction.CLIENT) then
-      celio_server._send(Direction.SERVER, "data", data)
-    end
-  end
-
-  return celio_server
-end
-
-return {
-  create_celio_server = create_celio_server,
-  Direction = Direction
-} end)
 local celio_device_factory = require'celio_device'
-local celio_server_factory = require'celio_server'
-Direction = require('celio_server').Direction
 Mode = require('celio_device').Mode
 
 local celio_device = nil
 local server = nil
 local watchpointId = nil
 
-console:log("Celio-mGBA-Link Version 0.3")
+console:log("Celio-mGBA-Link Version 0.4")
 console:log("Waiting for emulation to start")
 
 local function start()
@@ -2602,54 +2503,6 @@ local function start()
   {
     port = 51784,
     protocols = {
-      celio_local = function(ws)
-
-        -- only messages to the client are json encoded, the emulated device is called directly
-        local celio_server = celio_server_factory.create_celio_server(function(dest, msg_type, body)
-          if (dest == Direction.SERVER and celio_device ~= nil) then
-            if (msg_type == "command") then
-              celio_device:receive_command(body)
-            elseif (msg_type == "data") then
-              celio_device:receive_data(body)
-            end
-          elseif (dest == Direction.CLIENT) then
-            ws:send(require'json'.encode({ type = msg_type, body = body }), require'websocket'.TEXT)
-          end
-        end)
-
-        celio_device = celio_device_factory.create_celio_device(
-          function(status) celio_server:receive_status(Direction.SERVER, status) end,
-          function(data) celio_server:receive_data(Direction.SERVER, { string.byte(data, 1, -1) }) end
-        )
-
-        celio_device:receive_command({ CommandType.EmuSessionStart })
-
-        ws:set_on_message(function(ws, message, opcode)
-          -- legacy version check of clients that predate the json protocol
-          if (message == "getVersion") then
-            console:log("Sending version info")
-            ws:send("0.3", require'websocket'.TEXT)
-            return
-          end
-
-          local msg = require'json'.decode(message)
-
-          if (msg.type == "versionRequest") then
-            console:log("Sending version info")
-            ws:send(require'json'.encode({ type = "version", body = "0.3" }), require'websocket'.TEXT)
-
-          elseif (msg.type == "status") then
-            celio_server:receive_status(Direction.CLIENT, msg.body)
-
-          elseif (msg.type == "data") then
-            celio_server:receive_data(Direction.CLIENT, msg.body)
-            
-          else
-            console:warn("Ignoring message type: " .. tostring(msg.type))
-          end
-        end)
-
-      end,
 
       celio_online = function(ws)
 
