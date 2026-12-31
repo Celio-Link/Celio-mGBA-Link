@@ -1,13 +1,11 @@
 local celio_device_factory = require'celio_device'
-local celio_server_factory = require'celio_server'
-Direction = require('celio_server').Direction
 Mode = require('celio_device').Mode
 
 local celio_device = nil
 local server = nil
 local watchpointId = nil
 
-console:log("Celio-mGBA-Link Version 0.3")
+console:log("Celio-mGBA-Link Version 0.4")
 console:log("Waiting for emulation to start")
 
 local function start()
@@ -83,54 +81,6 @@ local function start()
   {
     port = 51784,
     protocols = {
-      celio_local = function(ws)
-
-        -- only messages to the client are json encoded, the emulated device is called directly
-        local celio_server = celio_server_factory.create_celio_server(function(dest, msg_type, body)
-          if (dest == Direction.SERVER and celio_device ~= nil) then
-            if (msg_type == "command") then
-              celio_device:receive_command(body)
-            elseif (msg_type == "data") then
-              celio_device:receive_data(body)
-            end
-          elseif (dest == Direction.CLIENT) then
-            ws:send(require'json'.encode({ type = msg_type, body = body }), require'websocket'.TEXT)
-          end
-        end)
-
-        celio_device = celio_device_factory.create_celio_device(
-          function(status) celio_server:receive_status(Direction.SERVER, status) end,
-          function(data) celio_server:receive_data(Direction.SERVER, { string.byte(data, 1, -1) }) end
-        )
-
-        celio_device:receive_command({ CommandType.EmuSessionStart })
-
-        ws:set_on_message(function(ws, message, opcode)
-          -- legacy version check of clients that predate the json protocol
-          if (message == "getVersion") then
-            console:log("Sending version info")
-            ws:send("0.3", require'websocket'.TEXT)
-            return
-          end
-
-          local msg = require'json'.decode(message)
-
-          if (msg.type == "versionRequest") then
-            console:log("Sending version info")
-            ws:send(require'json'.encode({ type = "version", body = "0.3" }), require'websocket'.TEXT)
-
-          elseif (msg.type == "status") then
-            celio_server:receive_status(Direction.CLIENT, msg.body)
-
-          elseif (msg.type == "data") then
-            celio_server:receive_data(Direction.CLIENT, msg.body)
-            
-          else
-            console:warn("Ignoring message type: " .. tostring(msg.type))
-          end
-        end)
-
-      end,
 
       celio_online = function(ws)
 

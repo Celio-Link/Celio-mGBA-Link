@@ -418,6 +418,7 @@ local create_celio_device = function(emit_status_callback, emit_data_callback)
       console:log("Emulated Device - Received Command: SetMode")
       celio_device.emit_status(LinkStatus.DeviceReady)
       celio_device.emit_status(LinkStatus.AwaitPlayerSettings)
+      celio_device.state = create_state(true)
 
     elseif (commandType == CommandType.EmuSessionStart) then
       console:log("Emulated Device - Received Command: EmuSessionStart")
